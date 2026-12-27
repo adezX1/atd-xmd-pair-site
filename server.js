@@ -80,7 +80,7 @@ export async function sendSessionId(sock, phone, sessionId) {
   try {
     await sock.sendMessage(jid, {
       interactive: {
-        body: `🤖 *${BOT_NAME}*\n\nAbove is your SESSION_ID. Paste it into your bot's SESSION_ID environment variable.\n\n⚠️ Never share it - it is a full WhatsApp login.`,
+        body: `🤖 *${BOT_NAME}*\n\nAbove is your SESSION_ID. Paste it into your bot's SESSION_ID environment variable.\n\n🚀 Deploy ADEZ XMD on ADEZCLOUD: https://adezcloud.sryze.cc/\n\n⚠️ Never share it - it is a full WhatsApp login.`,
         footer: 'Adez Tech Nexus',
         nativeFlow: {
           buttons: [{ type: 'cta_copy', text: '📋 Copy Session ID', code: sessionId }],
