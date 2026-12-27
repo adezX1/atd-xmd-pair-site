@@ -9,7 +9,7 @@ const base = `http://127.0.0.1:${server.address().port}`;
 const health = await (await fetch(`${base}/health`)).json();
 assert(health.ok && health.bot.includes('ADEZ XMD'));
 const home = await (await fetch(`${base}/`)).text();
-assert(home.includes('Get Pairing Code'));
+assert(home.includes('Generate pairing code') && home.includes('QR Code'));
 const bad = await fetch(`${base}/api/pair`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({ phone: '123' }),

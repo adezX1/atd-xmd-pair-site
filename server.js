@@ -13,6 +13,7 @@ import makeWASocket, {
   fetchLatestBaileysVersion,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
+import QRCode from 'qrcode';
 import { encodeSessionId } from './lib/session.js';
 import { startKeepAlive } from './lib/keepalive.js';
 
@@ -159,6 +160,60 @@ async function startPairing(phone) {
   throw new Error('Already registered');
 }
 
+async function startQr() {
+  const pairId = crypto.randomUUID();
+  const dir = path.join(SESSIONS_ROOT, pairId);
+  const { state, saveCreds } = await useMultiFileAuthState(dir);
+  const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
+  const sock = makeWASocket({
+    version, auth: state, logger: pino({ level: 'silent' }),
+    printQRInTerminal: false, browser: [BOT_NAME, 'Chrome', '1.0.0'],
+  });
+  const entry = { status: 'waiting', phone: null, dir, sock, timer: null };
+  entry.timer = setTimeout(() => {
+    if (entry.status === 'waiting') entry.status = 'expired';
+    cleanup(pairId);
+  }, PAIR_TTL_MS);
+  entry.timer.unref?.();
+  pending.set(pairId, entry);
+  sock.ev.on('creds.update', saveCreds);
+  const qrPromise = new Promise((resolve, reject) => {
+    const to = setTimeout(() => reject(new Error('QR timeout')), 45_000);
+    sock.ev.on('connection.update', async (update) => {
+      const { connection, lastDisconnect, qr } = update;
+      if (qr) { clearTimeout(to); resolve(qr); }
+      if (connection === 'open' && entry.status === 'waiting') {
+        entry.status = 'paired';
+        try {
+          const phone = String(sock.user?.id || '').split(':')[0].split('@')[0];
+          entry.phone = phone;
+          const creds = JSON.parse(fs.readFileSync(path.join(dir, 'creds.json'), 'utf8'));
+          await sendSessionId(sock, phone, encodeSessionId(creds));
+          entry.status = 'sent';
+        } catch (error) {
+          entry.status = 'error';
+          console.error('Failed to send SESSION_ID:', error.message);
+        } finally {
+          setTimeout(() => cleanup(pairId), 3000).unref?.();
+        }
+      }
+      if (connection === 'close') {
+        const status = lastDisconnect?.error?.output?.statusCode;
+        if (status === DisconnectReason.restartRequired && entry.status === 'waiting') {
+          entry.status = 'restarting';
+          setTimeout(() => reconnect(pairId).catch(() => cleanup(pairId)), 1000).unref?.();
+        } else if (entry.status === 'waiting') {
+          clearTimeout(to); reject(new Error('QR connection closed'));
+        }
+      }
+    });
+  });
+  let qr;
+  try { qr = await qrPromise; } catch (e) { cleanup(pairId); throw e; }
+  const qrDataUrl = await QRCode.toDataURL(qr, { width: 460, margin: 1 });
+  return { pairId, qrDataUrl };
+}
+
 async function reconnect(pairId) {
   const entry = pending.get(pairId);
   if (!entry) return;
@@ -176,7 +231,7 @@ async function reconnect(pairId) {
       entry.status = 'paired';
       try {
         const creds = JSON.parse(fs.readFileSync(path.join(entry.dir, 'creds.json'), 'utf8'));
-        await sendSessionId(sock, entry.phone, encodeSessionId(creds));
+        await sendSessionId(sock, entry.phone || String(sock.user?.id||'').split(':')[0].split('@')[0], encodeSessionId(creds));
         entry.status = 'sent';
       } catch (error) {
         entry.status = 'error';
@@ -221,6 +276,23 @@ app.post('/api/pair', async (req, res) => {
   } catch (error) {
     console.error('Pairing failed:', error.message);
     return res.status(500).json({ error: 'Could not get a pairing code. Check the number and try again.' });
+  }
+});
+
+
+app.post('/api/qr', async (req, res) => {
+  try {
+    if (rateLimited(ipHits, 'qr:' + (req.ip || 'unknown'), 20, 10 * 60_000)) {
+      return res.status(429).json({ error: 'Too many attempts. Wait a few minutes and try again.' });
+    }
+    if (pending.size >= MAX_PENDING) {
+      return res.status(503).json({ error: 'Server busy. Try again in a minute.' });
+    }
+    const { pairId, qrDataUrl } = await startQr();
+    return res.json({ pairId, qr: qrDataUrl, expiresInSeconds: 30 });
+  } catch (error) {
+    console.error('QR failed:', error.message);
+    return res.status(500).json({ error: 'Could not load the QR code. Try again.' });
   }
 });
 
